@@ -2,6 +2,7 @@ from pathlib import Path
 
 import vtkmodules.all as vtk
 from surface_model import SurfaceModel
+from volume_model import VolumeModel
 
 GEOMETRY_FILE = Path(__file__).with_name("test_part.stl")
 
@@ -65,11 +66,34 @@ if __name__ == "__main__":
         reason = SurfaceModel.get_last_cleanup_error() or "unknown reason"
         raise RuntimeError(f"Could not produce GMsh-ready model: {reason}")
 
-    report = part.sanity_check()
-    SurfaceModel.print_sanity_report(report)
+    is_good, quality_report = part.quality_check()
+    SurfaceModel.print_sanity_report(quality_report["topology"])
+    print(f"Quality check passed: {is_good}")
+    print(f"Degenerate triangles: {quality_report['degenerate_triangles']}")
+    print(f"Large-aspect triangles: {quality_report['large_aspect_triangles']}")
+    if not is_good:
+        raise RuntimeError("Surface quality check failed. See reported metrics above.")
 
-    actor = part.to_actor()
-    feature_edge_actor = part.make_feature_edge_actor(color=(1.0, 0.0, 1.0), line_width=4.0)
+    # Surface rendering (kept for later re-activation)
+    # actor = part.to_actor()
+    # feature_edge_actor = part.make_feature_edge_actor(color=(1.0, 0.0, 1.0), line_width=4.0)
+
+    volume = VolumeModel.from_surface_model(part)
+
+    # To make internal cell edges visible, render a shrunk-cell wireframe.
+    shrink = vtk.vtkShrinkFilter()
+    shrink.SetInputData(volume)
+    shrink.SetShrinkFactor(0.999)
+    shrink.Update()
+
+    volume_mapper = vtk.vtkDataSetMapper()
+    volume_mapper.SetInputConnection(shrink.GetOutputPort())
+
+    volume_actor = vtk.vtkActor()
+    volume_actor.SetMapper(volume_mapper)
+    volume_actor.GetProperty().SetRepresentationToWireframe()
+    volume_actor.GetProperty().SetColor(0.15, 0.15, 0.2)
+    volume_actor.GetProperty().SetLineWidth(1.0)
 
     print(
         f"Loaded geometry: {GEOMETRY_FILE} | "
@@ -78,12 +102,17 @@ if __name__ == "__main__":
 
     feature_refs = part.get_feature_edge_refs()
     print(f"Feature edge refs: {len(feature_refs)}")
+    print(
+        f"Volume mesh: points={volume.GetNumberOfPoints()} cells={volume.GetNumberOfCells()}"
+    )
 
     renderer = vtk.vtkRenderer()
     renderer.SetBackground(0.12, 0.12, 0.30)
-    renderer.AddActor(actor)
-    if feature_edge_actor is not None:
-        renderer.AddActor(feature_edge_actor)
+    renderer.AddActor(volume_actor)
+    # Surface rendering (kept for later re-activation)
+    # renderer.AddActor(actor)
+    # if feature_edge_actor is not None:
+    #     renderer.AddActor(feature_edge_actor)
 
     render_window = vtk.vtkRenderWindow()
     render_window.AddRenderer(renderer)
@@ -95,7 +124,8 @@ if __name__ == "__main__":
     interactor.SetInteractorStyle(vtk.vtkInteractorStyleTrackballCamera())
     interactor.SetRenderWindow(render_window)
 
-    enable_mouse_over_face_highlight(interactor, renderer, actor, part)
+    # Surface rendering (kept for later re-activation)
+    # enable_mouse_over_face_highlight(interactor, renderer, actor, part)
 
     renderer.ResetCamera()
     renderer.SetBackground(0.50, 0.80, 0.90)

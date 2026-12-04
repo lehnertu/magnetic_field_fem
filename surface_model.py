@@ -133,6 +133,18 @@ class SurfaceModel(vtk.vtkPolyData):
         actor.SetMapper(mapper)
         return actor
 
+    def export_stl(self, stl_path: Path) -> None:
+        """Export the current surface model to an STL file."""
+        stl_path = stl_path.resolve()
+        if not stl_path.parent.exists():
+            stl_path.parent.mkdir(parents=True, exist_ok=True)
+
+        writer = vtk.vtkSTLWriter()
+        writer.SetFileName(str(stl_path))
+        writer.SetInputData(self)
+        if writer.Write() != 1:
+            raise RuntimeError(f"Failed to export STL: {stl_path}")
+
     def get_not_two_neighbor_edge_refs(self) -> list[tuple[int, int]]:
         """Return cached edges that do not have exactly two neighboring triangles."""
         return list(self._not_two_neighbor_edge_refs)
@@ -307,6 +319,112 @@ class SurfaceModel(vtk.vtkPolyData):
         )
 
         return report
+
+    def quality_check(
+        self,
+        max_aspect_ratio: float = 25.0,
+        min_triangle_area_rel: float = 1e-14,
+    ) -> tuple[bool, dict]:
+        """Run topology + triangle quality checks.
+
+        Returns:
+            (`is_good`, `report`)
+        """
+        topo_report = self.sanity_check()
+
+        bounds = self.GetBounds()
+        dx = bounds[1] - bounds[0]
+        dy = bounds[3] - bounds[2]
+        dz = bounds[5] - bounds[4]
+        diag = (dx * dx + dy * dy + dz * dz) ** 0.5
+        area_eps = max((diag * diag) * min_triangle_area_rel, 1e-30)
+
+        triangle_cells = 0
+        degenerate_triangles = 0
+        large_aspect_triangles = 0
+
+        min_area = float("inf")
+        max_area = 0.0
+        area_sum = 0.0
+
+        min_aspect = float("inf")
+        max_aspect = 0.0
+        aspect_sum = 0.0
+        aspect_count = 0
+
+        for cell_id in range(self.GetNumberOfCells()):
+            cell = self.GetCell(cell_id)
+            if cell.GetNumberOfPoints() != 3:
+                continue
+
+            triangle_cells += 1
+            p0 = self.GetPoint(cell.GetPointId(0))
+            p1 = self.GetPoint(cell.GetPointId(1))
+            p2 = self.GetPoint(cell.GetPointId(2))
+
+            e01 = sqrt((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2)
+            e12 = sqrt((p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2 + (p2[2] - p1[2]) ** 2)
+            e20 = sqrt((p0[0] - p2[0]) ** 2 + (p0[1] - p2[1]) ** 2 + (p0[2] - p2[2]) ** 2)
+
+            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            cx = uy * vz - uz * vy
+            cy = uz * vx - ux * vz
+            cz = ux * vy - uy * vx
+            area = 0.5 * sqrt(cx * cx + cy * cy + cz * cz)
+
+            min_area = min(min_area, area)
+            max_area = max(max_area, area)
+            area_sum += area
+
+            if area <= area_eps:
+                degenerate_triangles += 1
+
+            shortest = min(e01, e12, e20)
+            longest = max(e01, e12, e20)
+            aspect = float("inf") if shortest <= 1e-30 else longest / shortest
+
+            if aspect > max_aspect_ratio:
+                large_aspect_triangles += 1
+
+            if aspect < float("inf"):
+                min_aspect = min(min_aspect, aspect)
+                max_aspect = max(max_aspect, aspect)
+                aspect_sum += aspect
+                aspect_count += 1
+
+        if triangle_cells == 0:
+            min_area = 0.0
+
+        if aspect_count == 0:
+            min_aspect = 0.0
+
+        mean_area = area_sum / triangle_cells if triangle_cells > 0 else 0.0
+        mean_aspect = aspect_sum / aspect_count if aspect_count > 0 else 0.0
+
+        report = {
+            "topology": topo_report,
+            "triangle_cells": triangle_cells,
+            "degenerate_triangles": degenerate_triangles,
+            "large_aspect_triangles": large_aspect_triangles,
+            "max_aspect_ratio_allowed": max_aspect_ratio,
+            "min_triangle_area_eps": area_eps,
+            "min_triangle_area": min_area,
+            "max_triangle_area": max_area,
+            "mean_triangle_area": mean_area,
+            "min_aspect_ratio": min_aspect,
+            "max_aspect_ratio": max_aspect,
+            "mean_aspect_ratio": mean_aspect,
+        }
+
+        is_good = (
+            bool(topo_report.get("is_gmsh_ready", False))
+            and degenerate_triangles == 0
+            and large_aspect_triangles == 0
+        )
+        report["is_good"] = is_good
+
+        return is_good, report
 
     @staticmethod
     def print_sanity_report(report: dict) -> None:
