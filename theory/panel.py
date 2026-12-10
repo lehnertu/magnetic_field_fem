@@ -25,16 +25,23 @@ class Panel:
         else:
             raise ValueError("p4 must be a 3D point - (3,) numpy array")
         self.points = [self.p1, self.p2, self.p3, self.p4]
-        # compute panel center
-        self.center = (self.p1 + self.p2 + self.p3 + self.p4) / 4
+        # Triangulate the convex panel from the vertex average to each edge.
+        center_estimate = np.mean(self.points, axis=0)
+        area = 0.0
+        first_moment = np.zeros(3)
+        for i in range(4):
+            start, end = self.points[i], self.points[(i + 1) % 4]
+            triangle_area = 0.5 * np.linalg.norm(np.cross(start - center_estimate, end - center_estimate))
+            if triangle_area == 0:
+                raise ValueError("panel has zero length edge or is degenerate")
+            triangle_center = (center_estimate + start + end) / 3
+            area += triangle_area
+            first_moment += triangle_area * triangle_center
+        self.area = area
+        self.center = first_moment / area
         # compute normal
         self.normal = np.cross(self.p1 - self.center, self.p2 - self.center)
         self.normal /= np.linalg.norm(self.normal)
-        # compute area (from 2 triangles)
-        self.area = 0.5 * (
-            np.linalg.norm(np.cross(self.p2 - self.p1, self.p3 - self.p1)) +
-            np.linalg.norm(np.cross(self.p3 - self.p1, self.p4 - self.p1))
-            )
         self._sanity_check()
         # compute edge properties
         self.edge_lengths = []
