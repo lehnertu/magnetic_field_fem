@@ -1,6 +1,6 @@
 import numpy as np
 
-class Panel:
+class FlatPanel:
 
     def __init__(self, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray, p4: np.ndarray):
         """
